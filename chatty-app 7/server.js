@@ -333,7 +333,12 @@ async function verifyHuman(req) {
       return false;
     }
   }
-  // Basic fallback for local testing; enable Turnstile for meaningful bot resistance.
+  // In production, fail closed: a visible checkbox alone is not reliable bot protection.
+  if (IS_PRODUCTION) {
+    console.error('Turnstile is not configured. Set TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY before enabling login or registration.');
+    return false;
+  }
+  // Local development fallback only.
   return req.body.humanConfirmed === true;
 }
 function membership(serverId, userId) {
