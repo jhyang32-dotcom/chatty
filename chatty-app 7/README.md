@@ -62,20 +62,15 @@ Passwords are hashed on the server. The browser does not save a readable passwor
 7. Run `npm run check` to check the server and browser JavaScript.
 8. Open `http://localhost:3000` in Chrome. Keep the Terminal window running while you use the site.
 
-## Set up real recovery emails with Gmail
+## Set up real recovery emails
 
-Chatty sends mail from a sending account that you control. The address entered by a user can be on any domain; `EMAIL_USER` is only the address Chatty sends from.
+For local development, Chatty can send through a mail account you control using the SMTP settings in `.env`. Never use your normal email password; use an app password or an approved SMTP provider.
 
-1. Use a dedicated email account for Chatty rather than your everyday personal account.
-2. Enable 2-Step Verification on that sending account, if the account and its administrator allow it.
-3. Create an App Password for the mail program, if Google offers that option for the account.
-4. Put the sending address in `EMAIL_USER`, and the App Password in `EMAIL_APP_PASSWORD` in `.env`.
-5. Optionally set `EMAIL_FROM` to a display name using the same sending address. If you leave it blank, Chatty uses `EMAIL_USER`. Restart `npm start`.
-6. Test account recovery with an email address you control.
+For a free Render deployment, use Brevo's transactional email HTTPS API instead. Render Free blocks outbound SMTP ports 25, 465 and 587, but Chatty can send through Brevo's HTTPS endpoint. A sender address must be registered and verified with the mail provider. Add `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`, and optionally `BREVO_SENDER_NAME` to Render's private environment settings. Do not put the API key in GitHub or the browser.
 
-Google-managed school accounts may restrict App Passwords or SMTP access. Do not try to work around a school administrator's restrictions. Ask a parent/guardian or the school's IT team to help choose an approved sending account or mail provider. Never use your normal Google password here. A production email service using verified-domain SMTP or OAuth 2.0 is usually a better long-term option than a personal Gmail account.
+A parent/guardian or the school's IT team should own and manage the email-sending account and its API key. Do not use school-managed email credentials unless the school has approved this use.
 
-Until the mail settings are correctly configured, recovery requests show an email-configuration error. Chatty does not display the real recovery code in the website as a fallback.
+Until a mail provider is configured, account recovery, email changes and feedback email will not be available on the hosted app. The app does not display recovery codes as a workaround.
 
 ## Important limitations before sharing it with other people
 
@@ -104,7 +99,7 @@ For local testing, Chatty includes an explicit human-confirmation checkbox, a hi
 
 ## Feedback email configuration
 
-Set `CHATTY_ADMIN_EMAIL` in `.env` locally or in the hosting provider's private environment settings. Configure `EMAIL_USER` and `EMAIL_APP_PASSWORD` or an approved SMTP provider, then restart the server. Feedback is rate-limited and includes the account's Chatty ID and reply-to email address so the administrator can respond. Do not include passwords, verification codes or other secrets in feedback messages.
+Set `CHATTY_ADMIN_EMAIL` in private hosting settings. On Render Free, also configure Brevo's HTTPS API with `BREVO_API_KEY` and a verified `BREVO_SENDER_EMAIL`. Feedback is rate-limited and includes the account's Chatty ID and reply-to email address so the administrator can respond. Do not include passwords, verification codes or other secrets in feedback messages.
 
 
 ## Server roles, commands, attachments and emoji
@@ -129,17 +124,35 @@ Uploads and custom emoji are stored under `data/uploads`. Include that directory
 This remains a starter application. Before allowing a wider school community to join, review file moderation and storage, add reporting workflows and retention controls, and deploy behind HTTPS with regular database/file backups.
 
 
-## Deploy the full app with Render
+## Deploy Chatty on the free Render + Supabase setup
 
-The repository root includes a `render.yaml` Blueprint. It defines a Node.js web service that uses this folder as its root, starts with `npm start`, checks `/health`, binds to Render's public interface, and stores SQLite data and uploads under `/var/data`.
+The root `render.yaml` now describes a **Free** Render web service with no persistent disk. It keeps the existing SQLite app and uses Litestream to replicate the database to your private Supabase Storage bucket. Chat attachments and custom emoji also go into that bucket.
 
-1. In Render, choose **New → Blueprint** and connect the `jhyang32-dotcom/chatty` GitHub repository.
-2. Review the Blueprint preview before creating resources. It selects the **Starter** web-service plan and a **1 GB persistent disk**. Persistent disks require a paid service; check the current total and billing terms in Render before approving anything.
-3. In the service environment settings, provide `EMAIL_USER` and `EMAIL_APP_PASSWORD` for an approved sending account. Set `CHATTY_ADMIN_EMAIL` to the admin inbox.
-4. Create a Cloudflare Turnstile widget for the deployed hostname and set both `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`. Production login and sign-up deliberately fail closed until both are configured.
-5. Review the generated `SESSION_SECRET` value. Render generates it through the Blueprint; keep it private.
-6. Deploy and confirm that `https://YOUR-SERVICE.onrender.com/health` returns JSON with `ok: true`.
+### Supabase setup
 
-The service is intentionally configured for one instance because the current app uses SQLite on a single attached disk. It is suitable for an early small pilot, not a highly scaled school-wide service. Render persistent disks are available only on paid services, and files outside the disk mount are ephemeral. Do not remove or rename the disk after real users have created accounts.
+The connected Supabase project is named `chatter`. A private Storage bucket named `chatty-storage` has been created for database replicas and uploaded files.
 
-**Existing local data is not migrated automatically.** A fresh hosted service starts with a new database. Do not upload your local `.env`, passwords, or private credentials to GitHub. If existing users/messages must be migrated, plan a secure database and upload migration separately before inviting people.
+1. Open the Supabase project and go to **Storage → Configuration → S3**.
+2. Enable the S3 protocol and generate an S3 access key pair. Save the secret key immediately; Supabase only shows it once.
+3. Copy the **Access Key ID** and **Secret Access Key** into Render's private environment variables. Keep them out of GitHub, this README, and chat messages.
+4. The project region is `ap-northeast-1`. The endpoint is `https://bnwurvsyvgctmhtxhcle.supabase.co/storage/v1/s3`.
+
+The bucket is private. Chatty uses the S3 credentials on the server only; the browser never receives them.
+
+### Render setup
+
+1. In Render, choose **New → Blueprint** and connect `jhyang32-dotcom/chatty`.
+2. Review the Blueprint preview carefully. It must show **Free** and must not show a persistent disk or any paid add-on.
+3. Add the S3 `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` from Supabase.
+4. Add `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` from a Cloudflare Turnstile widget for the service hostname. Production login and registration intentionally remain unavailable without Turnstile.
+5. Add `CHATTY_ADMIN_EMAIL`. To enable account recovery and feedback email, also add `BREVO_API_KEY` and a verified `BREVO_SENDER_EMAIL`. Keep every secret in Render's private environment settings.
+6. Deploy and check `https://YOUR-SERVICE.onrender.com/health`. It should return JSON with `ok: true`.
+
+### Free-tier limitations and data safety
+
+- Render Free sleeps after 15 minutes without inbound traffic and can take about a minute to wake. Its filesystem is temporary, so the database is restored from Supabase Storage on startup. Do not expect a production-grade always-on service.
+- Supabase Free includes 1 GB of Storage and 10 GB of bandwidth. Watch usage; large attachments and frequent restarts can use these limits.
+- Supabase may pause a Free project after a week of low database activity. If the project is paused, the app's storage may be unavailable until the project is restored.
+- Litestream replication is a backup mechanism, not a substitute for independent backups. A sudden restart can lose the most recent changes that have not yet replicated.
+- Existing local accounts, messages and old files are **not automatically copied** to the hosted service. This deployment starts fresh unless a separate migration is performed.
+- This is a hobby-project setup, not a school-approved production service. Before inviting a wider school community, get parent/guardian and school IT approval, and review privacy, reporting, moderation, retention and account-deletion requirements.
