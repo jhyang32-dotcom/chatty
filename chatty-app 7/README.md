@@ -127,3 +127,19 @@ Set `CHATTY_ADMIN_EMAIL=jhyang32@pupils.nlcsjeju.kr` in `.env` (this is also the
 Uploads and custom emoji are stored under `data/uploads`. Include that directory in your regular private backups. Do not publish it as a static website directory.
 
 This remains a starter application. Before allowing a wider school community to join, review file moderation and storage, add reporting workflows and retention controls, and deploy behind HTTPS with regular database/file backups.
+
+
+## Deploy the full app with Render
+
+The repository root includes a `render.yaml` Blueprint. It defines a Node.js web service that uses this folder as its root, starts with `npm start`, checks `/health`, binds to Render's public interface, and stores SQLite data and uploads under `/var/data`.
+
+1. In Render, choose **New → Blueprint** and connect the `jhyang32-dotcom/chatty` GitHub repository.
+2. Review the Blueprint preview before creating resources. It selects the **Starter** web-service plan and a **1 GB persistent disk**. Persistent disks require a paid service; check the current total and billing terms in Render before approving anything.
+3. In the service environment settings, provide `EMAIL_USER` and `EMAIL_APP_PASSWORD` for an approved sending account. Set `CHATTY_ADMIN_EMAIL` to the admin inbox.
+4. Create a Cloudflare Turnstile widget for the deployed hostname and set both `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`. Production login and sign-up deliberately fail closed until both are configured.
+5. Review the generated `SESSION_SECRET` value. Render generates it through the Blueprint; keep it private.
+6. Deploy and confirm that `https://YOUR-SERVICE.onrender.com/health` returns JSON with `ok: true`.
+
+The service is intentionally configured for one instance because the current app uses SQLite on a single attached disk. It is suitable for an early small pilot, not a highly scaled school-wide service. Render persistent disks are available only on paid services, and files outside the disk mount are ephemeral. Do not remove or rename the disk after real users have created accounts.
+
+**Existing local data is not migrated automatically.** A fresh hosted service starts with a new database. Do not upload your local `.env`, passwords, or private credentials to GitHub. If existing users/messages must be migrated, plan a secure database and upload migration separately before inviting people.
