@@ -10,6 +10,7 @@ const express = require('express');
 const session = require('express-session');
 const bcrypt = require('bcryptjs');
 const nodemailer = require('nodemailer');
+const { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const multer = require('multer');
@@ -24,6 +25,31 @@ fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+const storageEnv = {
+  endpoint: String(process.env.SUPABASE_S3_ENDPOINT || '').trim(),
+  region: String(process.env.SUPABASE_S3_REGION || '').trim(),
+  bucket: String(process.env.SUPABASE_S3_BUCKET || '').trim(),
+  accessKeyId: String(process.env.AWS_ACCESS_KEY_ID || '').trim(),
+  secretAccessKey: String(process.env.AWS_SECRET_ACCESS_KEY || '').trim()
+};
+const storageValues = Object.values(storageEnv);
+const supabaseStorageConfigured = storageValues.every(Boolean);
+const hasPartialStorageConfig = storageValues.some(Boolean) && !supabaseStorageConfigured;
+if (hasPartialStorageConfig) {
+  throw new Error('Supabase Storage is only partly configured. Set the endpoint, region, bucket, AWS access key and secret key together.');
+}
+if (IS_PRODUCTION && !supabaseStorageConfigured) {
+  throw new Error('Production requires Supabase Storage settings. Configure the private chatty-storage bucket and S3 credentials.');
+}
+const supabaseS3 = supabaseStorageConfigured ? new S3Client({
+  region: storageEnv.region,
+  endpoint: storageEnv.endpoint,
+  forcePathStyle: true,
+  credentials: {
+    accessKeyId: storageEnv.accessKeyId,
+    secretAccessKey: storageEnv.secretAccessKey
+  }
+}) : null;
 const configuredSessionSecret = String(process.env.SESSION_SECRET || '');
 const sessionSecret = configuredSessionSecret.length >= 32 && !configuredSessionSecret.includes('replace-this')
   ? configuredSessionSecret
@@ -242,6 +268,46 @@ const allowedFiles = new Set(['image/png','image/jpeg','image/gif','image/webp',
 const imageTypes = new Set(['image/png','image/jpeg','image/gif','image/webp']);
 const extensionForMime = { 'image/png':'.png','image/jpeg':'.jpg','image/gif':'.gif','image/webp':'.webp','application/pdf':'.pdf','text/plain':'.txt','text/csv':'.csv','application/zip':'.zip','application/vnd.openxmlformats-officedocument.wordprocessingml.document':'.docx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'.xlsx','application/vnd.openxmlformats-officedocument.presentationml.presentation':'.pptx' };
 
+async function saveStoredFile(storageName, buffer, mimeType) {
+  if (!supabaseS3) {
+    fs.writeFileSync(path.join(UPLOAD_DIR, storageName), buffer, { flag: 'wx' });
+    return;
+  }
+  await supabaseS3.send(new PutObjectCommand({
+    Bucket: storageEnv.bucket,
+    Key: `uploads/${storageName}`,
+    Body: buffer,
+    ContentType: mimeType
+  }));
+}
+async function loadStoredFile(storageName) {
+  if (!supabaseS3) {
+    const filePath = path.join(UPLOAD_DIR, storageName);
+    return fs.existsSync(filePath) ? fs.readFileSync(filePath) : null;
+  }
+  try {
+    const result = await supabaseS3.send(new GetObjectCommand({
+      Bucket: storageEnv.bucket,
+      Key: `uploads/${storageName}`
+    }));
+    if (!result.Body) return null;
+    return Buffer.from(await result.Body.transformToByteArray());
+  } catch (error) {
+    if (error && (error.name === 'NoSuchKey' || error.$metadata?.httpStatusCode === 404)) return null;
+    throw error;
+  }
+}
+async function removeStoredFile(storageName) {
+  if (!supabaseS3) {
+    fs.rmSync(path.join(UPLOAD_DIR, storageName), { force: true });
+    return;
+  }
+  await supabaseS3.send(new DeleteObjectCommand({
+    Bucket: storageEnv.bucket,
+    Key: `uploads/${storageName}`
+  }));
+}
+
 const sessionMiddleware = session({
   name: 'chatty.sid',
   secret: sessionSecret,
@@ -356,9 +422,45 @@ function recoveryMailer() {
     ? nodemailer.createTransport({ host, port, secure: process.env.SMTP_SECURE === 'true' || port === 465, auth })
     : nodemailer.createTransport({ service: process.env.EMAIL_SERVICE || 'gmail', auth });
 }
-async function sendRecoveryEmail(to, code, purpose) {
+async function sendChattyEmail({ to, subject, text, html, replyTo }) {
+  const apiKey = String(process.env.BREVO_API_KEY || '').trim();
+  if (apiKey) {
+    const senderEmail = String(process.env.BREVO_SENDER_EMAIL || '').trim();
+    if (!validEmail(senderEmail)) throw new Error('EMAIL_NOT_CONFIGURED');
+    const payload = {
+      sender: {
+        name: String(process.env.BREVO_SENDER_NAME || 'Chatty').trim().slice(0, 80),
+        email: senderEmail
+      },
+      to: [{ email: to }],
+      subject,
+      textContent: text,
+      htmlContent: html
+    };
+    if (replyTo) payload.replyTo = { email: replyTo };
+    const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: { accept: 'application/json', 'api-key': apiKey, 'content-type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '');
+      console.error('Brevo email API rejected a message:', response.status, detail.slice(0, 300));
+      throw new Error('EMAIL_DELIVERY_FAILED');
+    }
+    return;
+  }
+  // Render Free blocks outgoing SMTP ports 25, 465 and 587. SMTP is local-only.
+  if (IS_PRODUCTION) throw new Error('EMAIL_NOT_CONFIGURED');
   const mailer = recoveryMailer();
   if (!mailer) throw new Error('EMAIL_NOT_CONFIGURED');
+  await mailer.sendMail({
+    from: process.env.EMAIL_FROM || `Chatty <${process.env.EMAIL_USER}>`,
+    to, replyTo, subject, text, html
+  });
+}
+
+async function sendRecoveryEmail(to, code, purpose) {
   const action = purpose === 'id' ? 'recover your Chatty ID' : 'reset your Chatty password';
   const html = `
     <div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;color:#202333">
@@ -369,8 +471,7 @@ async function sendRecoveryEmail(to, code, purpose) {
       <p>This code expires in <b>5 minutes</b>. Never share it with anyone.</p>
       <p style="color:#777;font-size:12px">If you did not request this, you can ignore this email.</p>
     </div>`;
-  await mailer.sendMail({
-    from: process.env.EMAIL_FROM || `Chatty <${process.env.EMAIL_USER}>`,
+  await sendChattyEmail({
     to,
     subject: 'Your Chatty verification code',
     text: `Your Chatty verification code is ${code}. It expires in 5 minutes. If you did not request this, ignore this email.`,
@@ -379,10 +480,7 @@ async function sendRecoveryEmail(to, code, purpose) {
 }
 
 async function sendEmailChangeCode(to, code) {
-  const mailer = recoveryMailer();
-  if (!mailer) throw new Error('EMAIL_NOT_CONFIGURED');
-  await mailer.sendMail({
-    from: process.env.EMAIL_FROM || `Chatty <${process.env.EMAIL_USER}>`,
+  await sendChattyEmail({
     to,
     subject: 'Confirm your new Chatty email address',
     text: `Your Chatty email-change code is ${code}. It expires in 5 minutes. If you did not request this, ignore this email.`,
@@ -626,12 +724,10 @@ app.post('/api/feedback', requireAuth, feedbackLimiter, asyncRoute(async (req, r
   const subject = String(req.body.subject || 'Chatty feedback').trim().slice(0, 100);
   const message = String(req.body.message || '').trim();
   if (message.length < 10 || message.length > 3000) return res.status(400).json({ error: 'Feedback must be 10–3,000 characters.' });
-  const mailer = recoveryMailer();
-  if (!mailer) return res.status(503).json({ error: 'Feedback email is not configured on the Chatty server yet.' });
+  if (!process.env.CHATTY_ADMIN_EMAIL) return res.status(503).json({ error: 'Feedback email is not configured on the Chatty server yet.' });
   const sender = getPublicUser(req.userId);
   try {
-    await mailer.sendMail({
-      from: process.env.EMAIL_FROM || `Chatty <${process.env.EMAIL_USER}>`,
+    await sendChattyEmail({
       to: process.env.CHATTY_ADMIN_EMAIL,
       replyTo: sender.email,
       subject: `[Chatty feedback] ${subject}`,
@@ -639,7 +735,7 @@ app.post('/api/feedback', requireAuth, feedbackLimiter, asyncRoute(async (req, r
     });
   } catch (error) {
     console.error('Feedback email failed:', error.message);
-    return res.status(502).json({ error: 'Chatty could not send your feedback email. Check the server email settings and try again.' });
+    return res.status(502).json({ error: 'Chatty could not send your feedback. Check the server email settings and try again.' });
   }
   res.json({ ok: true, message: 'Your feedback has been emailed to the Chatty admin.' });
 }));
@@ -870,8 +966,8 @@ app.get('/api/servers/:serverId/moderation-log',requireAuth,(req,res)=>{
   res.json({logs});
 });
 
-// Safe attachments are stored outside the public directory and streamed only to authorised chat participants.
-app.post('/api/uploads', requireAuth, uploadLimiter, normalUpload.single('file'), (req,res) => {
+// Attachments and custom emoji are stored in private Supabase Storage when deployed.
+app.post('/api/uploads', requireAuth, uploadLimiter, normalUpload.single('file'), asyncRoute(async (req, res) => {
   if (!req.file) return res.status(400).json({error:'Choose a file first.'});
   const scopeType=String(req.body.scopeType||''), targetId=Number(req.body.targetId);
   let scopeId;
@@ -880,25 +976,30 @@ app.post('/api/uploads', requireAuth, uploadLimiter, normalUpload.single('file')
   else if (scopeType==='dm' && isFriend(req.userId,targetId) && !isBlocked(req.userId,targetId)) scopeId=dmScopeId(req.userId,targetId);
   else return res.status(403).json({error:'You cannot upload to this conversation.'});
   const storageName=`${crypto.randomUUID()}${extensionForMime[req.file.mimetype]||'.bin'}`;
-  fs.writeFileSync(path.join(UPLOAD_DIR,storageName),req.file.buffer,{flag:'wx'});
   const originalName=path.basename(req.file.originalname||'file').replace(/[\r\n\0]/g,'').slice(0,160)||'file';
-  const result=db.prepare('INSERT INTO uploads(storage_name,original_name,mime_type,size,uploader_id,scope_type,scope_id,created_at) VALUES(?,?,?,?,?,?,?,?)')
-    .run(storageName,originalName,req.file.mimetype,req.file.size,req.userId,scopeType,scopeId,Date.now());
-  res.status(201).json({attachment:{id:Number(result.lastInsertRowid),name:originalName,mime:req.file.mimetype,size:req.file.size,url:`/api/files/${Number(result.lastInsertRowid)}`}});
-});
-app.get('/api/files/:fileId',requireAuth,(req,res)=>{
+  await saveStoredFile(storageName,req.file.buffer,req.file.mimetype);
+  try {
+    const result=db.prepare('INSERT INTO uploads(storage_name,original_name,mime_type,size,uploader_id,scope_type,scope_id,created_at) VALUES(?,?,?,?,?,?,?,?)')
+      .run(storageName,originalName,req.file.mimetype,req.file.size,req.userId,scopeType,scopeId,Date.now());
+    res.status(201).json({attachment:{id:Number(result.lastInsertRowid),name:originalName,mime:req.file.mimetype,size:req.file.size,url:`/api/files/${Number(result.lastInsertRowid)}`}});
+  } catch (error) {
+    await removeStoredFile(storageName);
+    throw error;
+  }
+}));
+app.get('/api/files/:fileId',requireAuth,asyncRoute(async (req,res)=>{
   const row=db.prepare('SELECT * FROM uploads WHERE id=?').get(Number(req.params.fileId));
   if (!row) return res.status(404).json({error:'File not found.'});
   const allowed=row.scope_type==='server' ? !!membership(row.scope_id,req.userId) :
     ((req.userId===Number(row.uploader_id) || req.userId===Number(row.scope_id)) && isFriend(Number(row.uploader_id),Number(row.scope_id)) && !isBlocked(Number(row.uploader_id),Number(row.scope_id)));
   if (!allowed) return res.status(403).json({error:'You cannot access this file.'});
-  const filePath=path.join(UPLOAD_DIR,row.storage_name);
-  if (!fs.existsSync(filePath)) return res.status(404).json({error:'File is no longer available.'});
+  const fileBuffer=await loadStoredFile(row.storage_name);
+  if (!fileBuffer) return res.status(404).json({error:'File is no longer available.'});
   res.setHeader('Content-Type',row.mime_type);
   res.setHeader('X-Content-Type-Options','nosniff');
   res.setHeader('Content-Disposition',`${imageTypes.has(row.mime_type)?'inline':'attachment'}; filename*=UTF-8''${encodeURIComponent(row.original_name)}`);
-  fs.createReadStream(filePath).pipe(res);
-});
+  res.end(fileBuffer);
+}));
 
 // Server-specific Chatty emoji (PNG/JPEG/GIF/WebP, 1 MB maximum).
 app.get('/api/servers/:serverId/emojis',requireAuth,(req,res)=>{
@@ -907,42 +1008,43 @@ app.get('/api/servers/:serverId/emojis',requireAuth,(req,res)=>{
   const emojis=db.prepare('SELECT id,shortcode,mime_type AS mimeType,created_by AS createdBy FROM server_emojis WHERE server_id=? ORDER BY shortcode').all(serverId);
   res.json({emojis});
 });
-app.post('/api/servers/:serverId/emojis',requireAuth,emojiLimiter,emojiUpload.single('file'),(req,res)=>{
+app.post('/api/servers/:serverId/emojis',requireAuth,emojiLimiter,emojiUpload.single('file'),asyncRoute(async (req,res)=>{
   const serverId=Number(req.params.serverId);
   if (!canManageServer(serverId,req.userId)) return res.status(403).json({error:'Only admins and editors can upload server emoji.'});
   if (!req.file || !imageTypes.has(req.file.mimetype)) return res.status(415).json({error:'Upload a PNG, JPG, GIF or WebP emoji.'});
   const shortcode=String(req.body.shortcode||'').trim().toLowerCase().replace(/^:|:$/g,'');
   if (!/^[a-z0-9_]{2,24}$/.test(shortcode)) return res.status(400).json({error:'Emoji names must be 2–24 letters, numbers or underscores.'});
   const storageName=`emoji-${crypto.randomUUID()}${extensionForMime[req.file.mimetype]}`;
-  fs.writeFileSync(path.join(UPLOAD_DIR,storageName),req.file.buffer,{flag:'wx'});
+  await saveStoredFile(storageName,req.file.buffer,req.file.mimetype);
   try {
-    const result=db.prepare('INSERT INTO server_emojis(server_id,shortcode,storage_name,mime_type,created_by,created_at) VALUES(?,?,?,?,?,?)').run(serverId,shortcode,storageName,req.file.mimetype,req.userId,Date.now());
+    const result=db.prepare('INSERT INTO server_emojis(server_id,shortcode,storage_name,mime_type,created_by,created_at) VALUES(?,?,?,?,?,?)')
+      .run(serverId,shortcode,storageName,req.file.mimetype,req.userId,Date.now());
     res.status(201).json({emoji:{id:Number(result.lastInsertRowid),shortcode,mimeType:req.file.mimetype}});
   } catch(error) {
-    fs.rmSync(path.join(UPLOAD_DIR,storageName),{force:true});
+    await removeStoredFile(storageName);
     if (String(error.message).includes('UNIQUE')) return res.status(409).json({error:'That emoji name is already used in this server.'});
     throw error;
   }
-});
-app.delete('/api/servers/:serverId/emojis/:emojiId',requireAuth,(req,res)=>{
+}));
+app.delete('/api/servers/:serverId/emojis/:emojiId',requireAuth,asyncRoute(async (req,res)=>{
   const serverId=Number(req.params.serverId),emojiId=Number(req.params.emojiId);
   if(!canManageServer(serverId,req.userId))return res.status(403).json({error:'Only admins and editors can remove server emoji.'});
   const row=db.prepare('SELECT storage_name FROM server_emojis WHERE id=? AND server_id=?').get(emojiId,serverId);
   if(!row)return res.status(404).json({error:'Emoji not found.'});
   db.prepare('DELETE FROM server_emojis WHERE id=?').run(emojiId);
-  fs.rmSync(path.join(UPLOAD_DIR,row.storage_name),{force:true});
+  await removeStoredFile(row.storage_name);
   io.to(`server:${serverId}`).emit('server:emojiChanged');
   res.json({ok:true});
-});
-app.get('/api/emojis/:emojiId',requireAuth,(req,res)=>{
+}));
+app.get('/api/emojis/:emojiId',requireAuth,asyncRoute(async (req,res)=>{
   const row=db.prepare('SELECT * FROM server_emojis WHERE id=?').get(Number(req.params.emojiId));
   if (!row || !membership(row.server_id,req.userId)) return res.status(404).json({error:'Emoji not found.'});
-  const filePath=path.join(UPLOAD_DIR,row.storage_name);
-  if (!fs.existsSync(filePath)) return res.status(404).json({error:'Emoji file is missing.'});
+  const fileBuffer=await loadStoredFile(row.storage_name);
+  if (!fileBuffer) return res.status(404).json({error:'Emoji file is missing.'});
   res.setHeader('Content-Type',row.mime_type); res.setHeader('X-Content-Type-Options','nosniff');
   res.setHeader('Content-Disposition',req.query.download==='1'?`attachment; filename="${row.shortcode}${extensionForMime[row.mime_type]}"`:'inline');
-  fs.createReadStream(filePath).pipe(res);
-});
+  res.end(fileBuffer);
+}));
 
 app.get('/api/servers/:serverId/bans',requireAuth,(req,res)=>{
   const serverId=Number(req.params.serverId);
