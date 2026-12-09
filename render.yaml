@@ -2,45 +2,45 @@ services:
   - type: web
     name: chatty
     runtime: node
-    plan: starter
+    plan: free
     region: singapore
     rootDir: "chatty-app 7"
-    buildCommand: npm install
-    startCommand: npm start
+    buildCommand: npm install && bash scripts/install-litestream.sh
+    startCommand: bash scripts/start.sh
     healthCheckPath: /health
     autoDeployTrigger: commit
-    disk:
-      name: chatty-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: NODE_VERSION
         value: 22.13.0
       - key: NODE_ENV
         value: production
       - key: DATA_DIR
-        value: /var/data
+        value: /tmp/chatty-data
       - key: TRUST_PROXY
         value: "1"
       - key: SESSION_SECRET
         generateValue: true
-      - key: EMAIL_SERVICE
-        value: gmail
+      - key: LITESTREAM_REPLICA_URL
+        value: s3://chatty-storage/chatty-db?endpoint=bnwurvsyvgctmhtxhcle.supabase.co/storage/v1/s3
+      - key: SUPABASE_S3_ENDPOINT
+        value: https://bnwurvsyvgctmhtxhcle.supabase.co/storage/v1/s3
+      - key: SUPABASE_S3_REGION
+        value: ap-northeast-1
+      - key: SUPABASE_S3_BUCKET
+        value: chatty-storage
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
       - key: CHATTY_ADMIN_EMAIL
-        sync: false
-      - key: EMAIL_USER
-        sync: false
-      - key: EMAIL_APP_PASSWORD
-        sync: false
-      - key: EMAIL_FROM
         sync: false
       - key: TURNSTILE_SITE_KEY
         sync: false
       - key: TURNSTILE_SECRET_KEY
         sync: false
-      - key: SMTP_HOST
+      - key: BREVO_API_KEY
         sync: false
-      - key: SMTP_PORT
+      - key: BREVO_SENDER_EMAIL
         sync: false
-      - key: SMTP_SECURE
-        sync: false
+      - key: BREVO_SENDER_NAME
+        value: Chatty
