@@ -21,3 +21,6 @@ uploads/
 # Operating-system and editor files
 .DS_Store
 .vscode/
+
+# Build-time Litestream binary (downloaded by Render, never committed)
+chatty-app 7/.bin/
