@@ -632,7 +632,7 @@ app.post('/api/feedback', requireAuth, feedbackLimiter, asyncRoute(async (req, r
   try {
     await mailer.sendMail({
       from: process.env.EMAIL_FROM || `Chatty <${process.env.EMAIL_USER}>`,
-      to: process.env.CHATTY_ADMIN_EMAIL || 'jhyang32@pupils.nlcsjeju.kr',
+      to: process.env.CHATTY_ADMIN_EMAIL,
       replyTo: sender.email,
       subject: `[Chatty feedback] ${subject}`,
       text: `From: ${sender.nickname} (@${sender.userId})\nAccount email: ${sender.email}\nUser ID: ${sender.id}\n\n${message}`
