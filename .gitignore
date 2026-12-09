@@ -1,0 +1,23 @@
+# Secrets and local configuration
+.env
+.env.*
+**/.env
+**/.env.*
+!**/.env.example
+
+# Dependencies
+node_modules/
+**/node_modules/
+
+# User data, SQLite databases, and uploaded content
+data/
+**/data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+uploads/
+**/uploads/
+
+# Operating-system and editor files
+.DS_Store
+.vscode/
