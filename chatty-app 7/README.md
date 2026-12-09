@@ -104,7 +104,7 @@ For local testing, Chatty includes an explicit human-confirmation checkbox, a hi
 
 ## Feedback email configuration
 
-Set `CHATTY_ADMIN_EMAIL=jhyang32@pupils.nlcsjeju.kr` in `.env` (this is also the default). Configure `EMAIL_USER` and `EMAIL_APP_PASSWORD` or an approved SMTP provider, then restart the server. Feedback is rate-limited and includes the account's Chatty ID and reply-to email address so the administrator can respond. Do not include passwords, verification codes or other secrets in feedback messages.
+Set `CHATTY_ADMIN_EMAIL` in `.env` locally or in the hosting provider's private environment settings. Configure `EMAIL_USER` and `EMAIL_APP_PASSWORD` or an approved SMTP provider, then restart the server. Feedback is rate-limited and includes the account's Chatty ID and reply-to email address so the administrator can respond. Do not include passwords, verification codes or other secrets in feedback messages.
 
 
 ## Server roles, commands, attachments and emoji
