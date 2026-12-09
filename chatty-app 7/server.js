@@ -17,7 +17,7 @@ const { Server } = require('socket.io');
 
 const ROOT = __dirname;
 const PUBLIC_DIR = path.join(ROOT, 'public');
-const DATA_DIR = path.join(ROOT, 'data');
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -952,6 +952,7 @@ app.delete('/api/servers/:serverId/bans/:targetId',requireAuth,(req,res)=>{
   db.prepare('INSERT INTO moderation_logs(server_id,actor_id,target_id,action,details,created_at) VALUES(?,?,?,?,?,?)').run(serverId,req.userId,targetId,'unban','ban removed',Date.now());
   res.json({ok:true});
 });
+app.get('/health', (req, res) => res.status(200).json({ ok: true, service: 'chatty' }));
 app.use('/api', (req, res) => res.status(404).json({ error: 'API route not found.' }));
 app.use(express.static(PUBLIC_DIR, { extensions: ['html'] }));
 app.get('/', (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'index.html')));
@@ -1042,7 +1043,7 @@ const cleanupTimer = setInterval(() => {
 }, 60 *  60 * 1000);
 cleanupTimer.unref();
 
-server.listen(PORT, () => {
+server.listen(PORT, '0.0.0.0', () => {
   console.log(`Chatty is running at http://localhost:${PORT}`);
   if (!process.env.EMAIL_USER || !process.env.EMAIL_APP_PASSWORD) {
     console.log('Email is not configured yet. Add EMAIL_USER and EMAIL_APP_PASSWORD to .env to enable real recovery emails.');
